@@ -9,9 +9,9 @@ data:
   features: [rgb]
   # ВАЖНО: тайлы нужно выбрать по таблице, которую печатает prepare_dubai (доли классов по тайлам).
   # Разбиение идёт ПО ТАЙЛАМ, а не по окнам: окна одного тайла почти одинаковы, иначе будет утечка.
-  train_tiles: [Tile_1, Tile_2, Tile_3, Tile_4, Tile_5]
-  val_tiles: [Tile_6]
-  test_tiles: [Tile_7, Tile_8]
+  train_tiles: [Tile_2, Tile_3, Tile_5, Tile_6, Tile_7]
+  val_tiles: [Tile_4]
+  test_tiles: [Tile_1, Tile_8]
 
 model:
   arch: smp_unet          # unet (свой, base_channels) | smp_unet (предобученный энкодер)
@@ -25,7 +25,10 @@ train:
   lr: 3.0e-4
   weight_decay: 1.0e-4
   num_workers: 2
-  patience: 10
+  patience: 40
+
+aug:
+  color: false      # true: цветовые аугментации (усиление по каналам, гамма, насыщенность)
 
 loss:
   ce: 1.0
