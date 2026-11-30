@@ -26,6 +26,7 @@ from torch.utils.data import DataLoader
 from scenenav.classes import CLASS_NAMES, IGNORE_INDEX, NUM_CLASSES
 from scenenav.config import in_channels_from_features, load_config, validate_config
 from scenenav.data.dataset import WindowDataset
+from scenenav.data.folds import fold_split
 from scenenav.data.prepare_dubai import check_split
 from scenenav.infer import predict_mask
 from scenenav.losses import CombinedLoss, auto_class_weights
@@ -71,17 +72,24 @@ def eval_windows(model, loader, criterion, device) -> dict:
 def eval_full(model, ds: WindowDataset, window: int, device) -> dict:
     """Оценка на целых изображениях (скользящее окно) + ошибка вектора долей классов."""
     meter, maes = ConfusionMeter(NUM_CLASSES), []
+    per_tile, tile_maes = {}, {}
     for k in range(len(ds.ids)):
+        tile = ds.ids[k].split("__")[0]
         x, gt = ds.full_input(k)
         pred = predict_mask(model, x, window, device)
         meter.update(pred, gt)
-        maes.append(share_mae(pred, gt, NUM_CLASSES))
+        per_tile.setdefault(tile, ConfusionMeter(NUM_CLASSES)).update(pred, gt)
+        mae = share_mae(pred, gt, NUM_CLASSES)
+        maes.append(mae)
+        tile_maes.setdefault(tile, []).append(mae)
     s = meter.summary()
     s["share_mae"] = float(np.mean(maes))
+    s["per_tile"] = {t: {"miou": m.summary()["miou"], "share_mae": float(np.mean(tile_maes[t]))}
+                     for t, m in per_tile.items()}
     return s
 
 
-def main(cfg_path: str, seed: int = None, epochs: int = None) -> Path:
+def main(cfg_path: str, seed: int = None, epochs: int = None, fold: int = None) -> Path:
     cfg = load_config(cfg_path)
     if seed is not None:
         cfg["seed"] = seed
@@ -93,13 +101,19 @@ def main(cfg_path: str, seed: int = None, epochs: int = None) -> Path:
     d, t = cfg["data"], cfg["train"]
     root = Path(d["processed_dir"])
     manifest = pd.read_csv(root / "manifest.csv")
+    if fold is not None:  # кросс-валидация по тайлам: нет val, берём последнюю эпоху
+        d["train_tiles"], d["val_tiles"], d["test_tiles"] = fold_split(fold, set(manifest["tile"]))
+        print(f"Фолд {fold}: test={d['test_tiles']}, train={d['train_tiles']}")
+    has_val = bool(d["val_tiles"])
     for w in check_split(manifest, d["train_tiles"], d["val_tiles"], d["test_tiles"]):
         print("ПРЕДУПРЕЖДЕНИЕ:", w)
 
     features = d["features"]
     train_ds = WindowDataset(root, ids_for_tiles(manifest, d["train_tiles"]), features, d["window"],
-                             train=True, samples_per_epoch=d["samples_per_epoch"], seed=cfg["seed"])
-    val_ds = WindowDataset(root, ids_for_tiles(manifest, d["val_tiles"]), features, d["window"], train=False)
+                             train=True, samples_per_epoch=d["samples_per_epoch"], seed=cfg["seed"],
+                             color_aug=cfg.get("aug", {}).get("color", False))
+    val_ds = (WindowDataset(root, ids_for_tiles(manifest, d["val_tiles"]), features, d["window"], train=False)
+              if has_val else None)
     test_ids = ids_for_tiles(manifest, d["test_tiles"])
     test_ds = WindowDataset(root, test_ids, features, d["window"], train=False) if test_ids else None
 
@@ -107,7 +121,8 @@ def main(cfg_path: str, seed: int = None, epochs: int = None) -> Path:
     in_ch = in_channels_from_features(features)
     model = build_model(cfg, in_ch, NUM_CLASSES).to(device)
 
-    run_dir = Path(cfg["output_dir"]) / cfg["experiment"] / f"seed{cfg['seed']}"
+    run_name = (f"fold{fold}_" if fold is not None else "") + f"seed{cfg['seed']}"
+    run_dir = Path(cfg["output_dir"]) / cfg["experiment"] / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "resolved_config.yaml").write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
 
@@ -125,7 +140,8 @@ def main(cfg_path: str, seed: int = None, epochs: int = None) -> Path:
 
     tl = DataLoader(train_ds, batch_size=t["batch_size"], shuffle=False, num_workers=t["num_workers"],
                     drop_last=True)
-    vl = DataLoader(val_ds, batch_size=t["batch_size"], shuffle=False, num_workers=t["num_workers"])
+    vl = (DataLoader(val_ds, batch_size=t["batch_size"], shuffle=False, num_workers=t["num_workers"])
+          if has_val else None)
     opt = AdamW(model.parameters(), lr=t["lr"], weight_decay=t["weight_decay"])
     sched = CosineAnnealingLR(opt, T_max=t["epochs"], eta_min=1e-6)
 
@@ -142,33 +158,40 @@ def main(cfg_path: str, seed: int = None, epochs: int = None) -> Path:
             opt.step()
             run_loss += loss.item()
         sched.step()  # без аргументов
-        val = eval_windows(model, vl, criterion, device)
-        row = {"epoch": epoch, "train_loss": run_loss / max(len(tl), 1), "val_loss": val["loss"],
-               "val_miou": val["miou"], "val_pixel_acc": val["pixel_acc"],
+        row = {"epoch": epoch, "train_loss": run_loss / max(len(tl), 1),
                "lr": opt.param_groups[0]["lr"], "sec": time.time() - t0}
+        ckpt_data = {"model": model.state_dict(), "config": cfg, "in_channels": in_ch,
+                     "class_names": CLASS_NAMES, "epoch": epoch}
+        if has_val:
+            val = eval_windows(model, vl, criterion, device)
+            row.update(val_loss=val["loss"], val_miou=val["miou"], val_pixel_acc=val["pixel_acc"])
+            score = val["miou"] if not np.isnan(val["miou"]) else -1.0
+            if score > best:
+                best, bad = score, 0
+                torch.save(ckpt_data, run_dir / "best.pt")
+            else:
+                bad += 1
         history.append(row)
         print(" | ".join(f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
-        score = val["miou"] if not np.isnan(val["miou"]) else -1.0
-        if score > best:
-            best, bad = score, 0
-            torch.save({"model": model.state_dict(), "config": cfg, "in_channels": in_ch,
-                        "class_names": CLASS_NAMES, "epoch": epoch}, run_dir / "best.pt")
-        else:
-            bad += 1
-            if bad >= t["patience"]:
-                print("Ранняя остановка")
-                break
+        if has_val and bad >= t["patience"]:
+            print("Ранняя остановка")
+            break
+        if not has_val:  # без val результат берётся с последней эпохи
+            torch.save(ckpt_data, run_dir / "best.pt")
     pd.DataFrame(history).to_csv(run_dir / "history.csv", index=False)
 
     ckpt = torch.load(run_dir / "best.pt", map_location=device)
     model.load_state_dict(ckpt["model"])
     result = {"experiment": cfg["experiment"], "seed": cfg["seed"], "features": features,
-              "in_channels": in_ch, "best_epoch": ckpt["epoch"],
-              "val": eval_full(model, val_ds, d["window"], device)}
+              "in_channels": in_ch, "best_epoch": ckpt["epoch"], "fold": fold,
+              "train_tiles": d["train_tiles"], "test_tiles": d["test_tiles"]}
+    if has_val:
+        result["val"] = eval_full(model, val_ds, d["window"], device)
     if test_ds is not None:
         result["test"] = eval_full(model, test_ds, d["window"], device)
     (run_dir / "metrics.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"val mIoU={result['val']['miou']:.4f} share_mae={result['val']['share_mae']:.4f}")
+    if "val" in result:
+        print(f"val mIoU={result['val']['miou']:.4f} share_mae={result['val']['share_mae']:.4f}")
     if "test" in result:
         print(f"test mIoU={result['test']['miou']:.4f} share_mae={result['test']['share_mae']:.4f}")
     return run_dir
@@ -179,5 +202,6 @@ if __name__ == "__main__":
     ap.add_argument("--config", required=True)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--epochs", type=int, default=None)
+    ap.add_argument("--fold", type=int, default=None, help="0..3: кросс-валидация по тайлам (без val, последняя эпоха)")
     a = ap.parse_args()
-    main(a.config, a.seed, a.epochs)
+    main(a.config, a.seed, a.epochs, a.fold)
