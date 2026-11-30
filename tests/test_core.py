@@ -8,6 +8,7 @@ from PIL import Image
 from scenenav.classes import (IGNORE_INDEX, NUM_CLASSES, PALETTES, UNLABELED_RGB, ids_to_rgb, rgb_mask_to_ids,
                               unknown_color_fraction)
 from scenenav.config import in_channels_from_features, load_config, validate_config
+from scenenav.data.folds import FOLD_TEST_TILES, fold_split
 from scenenav.data.prepare_dubai import check_split, prepare, tile_class_table
 from scenenav.features.textures import TEXTURE_FUNCS
 from scenenav.metrics import ConfusionMeter, class_shares, share_mae
@@ -103,6 +104,20 @@ class TestScene(unittest.TestCase):
         self.assertEqual(a["text"], b["text"])
 
 
+class TestFolds(unittest.TestCase):
+    def test_folds_cover_each_tile_once(self):
+        tiles = {f"Tile_{i}" for i in range(1, 9)}
+        tests = [t for f in FOLD_TEST_TILES.values() for t in f]
+        self.assertEqual(sorted(tests), sorted(tiles))          # каждый тайл ровно в одном тесте
+        for k in FOLD_TEST_TILES:
+            tr, va, te = fold_split(k, tiles)
+            self.assertEqual(va, [])
+            self.assertFalse(set(tr) & set(te))
+            self.assertEqual(set(tr) | set(te), tiles)
+        with self.assertRaises(ValueError):
+            fold_split(0, {"Tile_1"})
+
+
 class TestPrepareAndConfig(unittest.TestCase):
     def test_prepare_and_split_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -141,7 +156,7 @@ class TestPrepareAndConfig(unittest.TestCase):
                 prepare(raw, Path(tmp) / "out2", features=())
 
     def test_all_configs_valid_and_channels(self):
-        expected = {"rgb": 3, "rgb_lbp": 4, "rgb_entropy": 4, "rgb_variance": 4, "rgb_gabor": 4}
+        expected = {"rgb_coloraug": 3, "rgb": 3, "rgb_lbp": 4, "rgb_entropy": 4, "rgb_variance": 4, "rgb_gabor": 4}
         for name, ch in expected.items():
             cfg = load_config(ROOT / "configs" / f"dubai_{name}.yaml")
             validate_config(cfg)
