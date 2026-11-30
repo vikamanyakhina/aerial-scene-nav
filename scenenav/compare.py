@@ -17,14 +17,14 @@ def _fmt(vals):
 
 def main(runs_dir="runs", part="test"):
     groups = {}
-    for f in sorted(Path(runs_dir).glob("*/seed*/metrics.json")):
+    for f in sorted(Path(runs_dir).glob("*/*seed*/metrics.json")):
         r = json.loads(f.read_text(encoding="utf-8"))
         if part in r:
             groups.setdefault(r["experiment"], []).append(r[part])
     if not groups:
         print("Нет метрик в", runs_dir)
         return
-    head = ["experiment", "n_seeds", "mIoU", "pixel_acc", "share_MAE"] + [f"IoU_{c}" for c in CLASS_NAMES]
+    head = ["experiment", "n_runs", "mIoU", "pixel_acc", "share_MAE"] + [f"IoU_{c}" for c in CLASS_NAMES]
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
     for name, rs in groups.items():
