@@ -54,7 +54,7 @@ def _crop(arr: np.ndarray, y: int, x: int, size: int, pad_value) -> np.ndarray:
 
 class WindowDataset(Dataset):
     def __init__(self, root, ids, features=("rgb",), window=256, train=False,
-                 samples_per_epoch=1000, seed=0):
+                 samples_per_epoch=1000, seed=0, color_aug=False):
         self.root = Path(root)
         self.ids = list(ids)
         self.features = list(features)
@@ -62,6 +62,7 @@ class WindowDataset(Dataset):
         self.train = train
         self.samples_per_epoch = samples_per_epoch
         self.seed = seed
+        self.color_aug = color_aug
         self.epoch = 0
         if not self.ids:
             raise ValueError("Пустой список изображений для датасета")
@@ -119,11 +120,11 @@ class WindowDataset(Dataset):
         stack = self._stack01(k, y, x, w)
         mask = _crop(self.masks[k], y, x, w, IGNORE_INDEX)
         if self.train:
-            stack, mask = self._augment(stack, mask, rng)
+            stack, mask = self._augment(stack, mask, rng, self.color_aug)
         return torch.from_numpy(normalize_stack(stack)), torch.from_numpy(mask.astype(np.int64))
 
     @staticmethod
-    def _augment(stack, mask, rng):
+    def _augment(stack, mask, rng, color_aug=False):
         if rng.random() < 0.5:
             stack, mask = stack[:, ::-1], mask[:, ::-1]
         if rng.random() < 0.5:
@@ -138,5 +139,13 @@ class WindowDataset(Dataset):
             rgb = (rgb - 0.5) * a + 0.5 + b
         if rng.random() < 0.2:  # шум только для RGB
             rgb = rgb + rng.normal(0, rng.uniform(0.01, 0.03), rgb.shape)
+        if color_aug:  # разброс цвета между тайлами: усиление по каналам, гамма, насыщенность
+            rgb = np.clip(rgb, 0.0, 1.0)
+            if rng.random() < 0.8:
+                rgb = rgb * rng.uniform(0.85, 1.15, size=3)
+                rgb = np.clip(rgb, 0.0, 1.0) ** rng.uniform(0.8, 1.25)
+            if rng.random() < 0.5:
+                gray = rgb.mean(axis=2, keepdims=True)
+                rgb = gray + (rgb - gray) * rng.uniform(0.7, 1.3)
         stack[..., :3] = np.clip(rgb, 0.0, 1.0)
         return stack, mask
