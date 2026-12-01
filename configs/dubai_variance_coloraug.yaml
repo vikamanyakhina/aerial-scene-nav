@@ -1,0 +1,6 @@
+_base: base.yaml
+experiment: dubai_variance_coloraug
+data:
+  features: [rgb, variance]
+aug:
+  color: true
