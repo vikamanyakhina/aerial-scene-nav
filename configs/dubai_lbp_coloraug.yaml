@@ -1,0 +1,6 @@
+_base: base.yaml
+experiment: dubai_lbp_coloraug
+data:
+  features: [rgb, lbp]
+aug:
+  color: true
