@@ -56,10 +56,22 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_masks(mosaic_dir, tiles=None) -> dict:
+    """Читает <tile>_gt.png и <tile>_pred.png; при отсутствии файлов останавливается с понятным сообщением."""
     mosaic_dir = Path(mosaic_dir)
+    if not mosaic_dir.is_dir():
+        raise FileNotFoundError(
+            f"Папка {mosaic_dir} не найдена. Если Colab перезапускался, локальный диск очищен: восстановите маски "
+            f"с Диска или заново выполните python -m scenenav.predict_mosaics.")
     found = sorted(p.name[:-len("_gt.png")] for p in mosaic_dir.glob("*_gt.png"))
+    names = list(tiles) if tiles else found
+    if not names:
+        raise FileNotFoundError(f"В {mosaic_dir} нет файлов *_gt.png (есть: {sorted(p.name for p in mosaic_dir.iterdir())[:10]})")
     out = {}
-    for t in (tiles or found):
+    for t in names:
+        for kind in ("gt", "pred"):
+            f = mosaic_dir / f"{t}_{kind}.png"
+            if not f.exists():
+                raise FileNotFoundError(f"Нет файла {f}")
         out[t] = {"gt": np.array(Image.open(mosaic_dir / f"{t}_gt.png")),
                   "pred": np.array(Image.open(mosaic_dir / f"{t}_pred.png"))}
     return out
