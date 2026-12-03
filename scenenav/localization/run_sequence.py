@@ -84,6 +84,17 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     return df.groupby(keys, sort=False)[cols].mean().round(3).reset_index()
 
 
+def pooled_summary(errors: dict, thresholds=(32, 64, 128), gsd=None) -> pd.DataFrame:
+    """Статистика по ВСЕМ кадрам всех тайлов сразу (медиана/RMSE корректны, в отличие от среднего по тайлам)."""
+    rows = []
+    for key, arr in errors.items():
+        st = error_stats(arr.ravel(), thresholds, gsd)
+        st["err_first5"] = float(arr[:, :5].mean())
+        st["err_last10"] = float(arr[:, -10:].mean())
+        rows.append({"db_src": key[0], "query_src": key[1], "mode": key[2], "metric": key[3], "method": key[4], **st})
+    return pd.DataFrame(rows)
+
+
 def make_plots(df, errors, examples, mosaic_dir, out_dir, gsd=None):
     from scenenav.localization.plots import plot_by_frame, plot_cdf, plot_trajectory
     out_dir = Path(out_dir)
@@ -138,10 +149,14 @@ def main():
                                methods=method_list(a.gate_radii, a.sigmas, a.betas))
     df.to_csv(out / "sequence_results.csv", index=False)
     s = summarize(df)
-    s.to_csv(out / "sequence_summary.csv", index=False)
+    s.to_csv(out / "sequence_summary.csv", index=False)       # среднее по тайлам (каждый тайл с равным весом)
+    pooled = pooled_summary(errors, gsd=a.gsd)
+    pooled.to_csv(out / "sequence_pooled.csv", index=False)   # по всем кадрам сразу — основная таблица для диплома
+    np.savez_compressed(out / "errors.npz", **{"|".join(map(str, k)): v for k, v in errors.items()})
     pd.set_option("display.width", 250)
     pd.set_option("display.max_rows", 500)
-    print(s.to_string(index=False))
+    print("ПУЛИРОВАННАЯ статистика (все кадры всех тайлов):")
+    print(pooled.round(3).to_string(index=False))
     if not a.no_plots:
         make_plots(df, errors, examples, a.mosaic_dir, out, a.gsd)
         print("графики сохранены в", out)
