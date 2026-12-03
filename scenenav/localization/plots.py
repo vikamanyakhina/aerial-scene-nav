@@ -63,3 +63,31 @@ def plot_trajectory(rgb: np.ndarray, true: np.ndarray, estimates: dict, path, ti
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
+
+
+def plot_robustness(df, kind: str, path, db_src="pred", mode="p_xy", metric="euclid", unit="пиксели", scale=1.0):
+    """df — pooled-таблица run_robustness; три панели: mIoU кадра, медианная ошибка, доля кадров < 128 px."""
+    plt = _plt()
+    d = df[(df.kind.isin([kind, "none"])) & (df.db_src == db_src) & (df["mode"] == mode) & (df.metric == metric)]
+    fig, ax = plt.subplots(1, 3, figsize=(13, 4))
+    base = d[d.kind == "none"]
+    for method, g in d[d.kind == kind].groupby("method"):
+        g = g.sort_values("level")
+        b = base[base.method == method]
+        lv = [0.0] + list(g.level)
+        ax[1].plot(lv, list(b.median_px * scale) + list(g.median_px * scale), "o-", label=method)
+        ax[2].plot(lv, list(b.frac_lt_128px) + list(g.frac_lt_128px), "o-", label=method)
+    g = d[(d.kind == kind) & (d.method == d.method.iloc[0])].sort_values("level")
+    b = base[base.method == d.method.iloc[0]]
+    ax[0].plot([0.0] + list(g.level), list(b.seg_miou) + list(g.seg_miou), "o-", color="gray")
+    ax[0].set_title("mIoU сегментации кадра")
+    ax[1].set_title(f"Медианная ошибка, {unit}")
+    ax[2].set_title("Доля кадров с ошибкой < 128 px")
+    for a in ax:
+        a.set_xlabel(f"уровень: {kind}")
+        a.grid(alpha=0.3)
+    ax[1].legend(fontsize=8)
+    fig.suptitle(f"Устойчивость к возмущению «{kind}» (база {db_src}, {mode}/{metric})")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
